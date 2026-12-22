@@ -5,8 +5,10 @@
 
 #include "gx/device/GxDeviceInternal.hpp"
 #include "gx/device/VtableSlots.hpp"
+#include "gx/device/WindowMessages.hpp"
 
 #include <iterator>
+#include <tuple>
 
 namespace wxl::vulkan::extension::gx::vkdevice::internal
 {
@@ -84,6 +86,14 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
             return { static_cast<uint32_t>((std::max)(1L, rc.right - rc.left)), static_cast<uint32_t>((std::max)(1L, rc.bottom - rc.top)) };
         }
 
+        /// The window's client area as it is: 0 by 0 without a window, or minimised.
+        std::pair<uint32_t, uint32_t> ClientArea(HWND hwnd)
+        {
+            RECT rc{};
+            if (!hwnd || !GetClientRect(hwnd, &rc)) return { 0u, 0u };
+            return { static_cast<uint32_t>((std::max)(0L, rc.right - rc.left)), static_cast<uint32_t>((std::max)(0L, rc.bottom - rc.top)) };
+        }
+
         void SetWindowRect(void* self, uint32_t w, uint32_t h)
         {
             const float rect[4] = { 0.0f, 0.0f, static_cast<float>(h), static_cast<float>(w) };
@@ -91,6 +101,35 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
         }
 
         void __fastcall VkIRsSendToHw(void*, void*, uint32_t) {}
+
+        /// What wm::Fit reads of the display and of the frame being recorded.
+        wm::Images ImagesNow()
+        {
+            Backend&   b = B();
+            wm::Images images;
+            images.started = b.display && b.display->Started();
+            images.busy    = b.windowBusy != 0;
+            if (images.started)
+            {
+                images.width      = b.display->Width();
+                images.height     = b.display->Height();
+                images.frameOpen  = cap::InFrame();
+                images.frameBytes = b.display->FrameBytes();
+            }
+            return images;
+        }
+
+        /// The frame being recorded ended and waited for, before a new size: the engine has begun it (part of it is in
+        /// the stream) and takes a size only between two frames. As VkDeviceReadPixels ends a frame; what it drew to
+        /// the screen so far is not shown. The default window must still be the images' size.
+        void EndSentFrame(void* self)
+        {
+            Backend& b = B();
+            FlushShadowConstants();
+            cap::Present(self, b.presentFrame & 1u);
+            std::string error;
+            if (!b.display->WaitFrame(b.submitted, error)) FailGame(error);
+        }
 
         void StopDisplay()
         {
@@ -128,6 +167,9 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
         {
             if (!format) return 0;
             Backend& b = B();
+            // The window is destroyed, made and shown in here, and each step sends its messages: the sizes among them
+            // wait (VkDeviceWM), this function sizes the images itself.
+            const WindowBusy busy;
             gxd::RegisterWindowClass();
 
             uint8_t copy[off::CGxFormat::fields::kSize];
@@ -154,6 +196,16 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
             reinterpret_cast<int32_t(__fastcall*)(void*, void*, const void*)>(kBaseDeviceSetFormat)(self, nullptr, copy);
 
             const auto [w, h] = ClientSize(hwnd);
+            // A new size while the engine has begun the frame under way (the window is busy here, which Fit is not
+            // asked about): that frame ends first, at the size of the images it is drawn into.
+            wm::Images images = ImagesNow();
+            images.busy       = false;
+            const bool ended  = wm::Fit(w, h, images) == wm::FitStep::EndFrameResize;
+            if (ended)
+            {
+                SetWindowRect(self, images.width, images.height);
+                EndSentFrame(self);
+            }
             SetWindowRect(self, w, h);
 
             std::string error;
@@ -190,11 +242,15 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
             gxd::Field<int32_t>(self, off::CGxDevice::fields::m_intF5C)        = 0;
             gxd::Field<int32_t>(self, off::CGxDevice::fields::m_windowVisible) = 1;
             gxd::Field<int32_t>(self, off::CGxDevice::fields::m_windowFocus)   = 1;
+            b.sizePending = false;
             gxd::Field<void*>(self, off::CGxDeviceD3d::fields::m_d3dDevice)    = nullptr;
             CreateDeviceObjects(self, copy);
             const BOOL foreground = SetForegroundWindow(hwnd);
             if (b.displayCheck) DisplayCheck::LogWindowOnFormat(hwnd, made, visibleAtCreation, foreground);
-            cap::SceneBegin(self);
+            if (ended)
+                cap::ContinueFrame(self);
+            else
+                cap::SceneBegin(self);
             return 1;
         }
 
@@ -233,40 +289,48 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
 
         HWND __fastcall VkDeviceWindow(void* self, void*) { return gxd::Field<HWND>(self, off::CGxDeviceD3d::fields::m_hwnd); }
 
-        void __fastcall VkDeviceWM(void* self, void*, uint32_t msg, uint32_t wParam, uint32_t)
+        // DeviceWM, slot 22: the client's window procedure (WindowProcD3d 0x006A0360) hands it the window's size,
+        // display, destroy and focus messages, on the thread of the window. The reading is device/WindowMessages.hpp's;
+        // the client's own device is CGxDeviceD3d9Ex::DeviceWM 0x006A1DC0, whose value no caller reads.
+        void __fastcall VkDeviceWM(void* self, void*, uint32_t msg, uint32_t param1, uint32_t param2)
         {
-            if (B().displayCheck && B().wmLogged < 24)
+            Backend&   b       = B();
+            int32_t&   visible = gxd::Field<int32_t>(self, off::CGxDevice::fields::m_windowVisible);
+            int32_t&   focus   = gxd::Field<int32_t>(self, off::CGxDevice::fields::m_windowFocus);
+            const HWND hwnd    = gxd::Field<HWND>(self, off::CGxDeviceD3d::fields::m_hwnd);
+
+            wm::Window window;
+            window.visible   = visible != 0;
+            window.minimized = hwnd && IsIconic(hwnd) != FALSE;
+            std::tie(window.clientWidth, window.clientHeight) = ClientArea(hwnd);
+            const wm::Decision d = wm::Read(msg, param2, window);
+
+            // A run of sizes (the drag of a border) gets its first line, then one for the rest when it ends.
+            const uint32_t skipped = b.wmRun.skipped;
+            const bool     line    = b.wmRun.Line(msg, param2, window.clientWidth, window.clientHeight);
+            const bool     log     = line && b.displayCheck && b.wmLogged < 24;
+            if (line && skipped)
             {
-                ++B().wmLogged;
-                static constexpr const char* kNames[] = { "focus lost", "size", "shown", "focus" };
-                wxl::Log::Info("gx switch: window message after {} frame(s): DeviceWM {} ({}), wParam {}", B().presentFrame, msg,
-                               msg < 4 ? kNames[msg] : "?", wParam);
+                if (b.displayCheck)
+                    wxl::Log::Info("gx switch: window messages: {} more size(s) after that one, the last with a client area of {}x{}; the "
+                                   "images are {}x{}",
+                                   skipped, b.wmRun.width, b.wmRun.height, b.display ? b.display->Width() : 0,
+                                   b.display ? b.display->Height() : 0);
+                b.wmRun.End();
             }
-            switch (msg)
+            if (log)
             {
-                case 0: gxd::Field<int32_t>(self, off::CGxDevice::fields::m_windowFocus) = 0; break;
-                case 3: gxd::Field<int32_t>(self, off::CGxDevice::fields::m_windowFocus) = 1; break;
-                case 2: gxd::Field<int32_t>(self, off::CGxDevice::fields::m_windowVisible) = wParam ? 1 : 0; break;
-                case 1:
-                {
-                    if (wParam == SIZE_MINIMIZED)
-                    {
-                        gxd::Field<int32_t>(self, off::CGxDevice::fields::m_windowVisible) = 0;
-                        return;
-                    }
-                    gxd::Field<int32_t>(self, off::CGxDevice::fields::m_windowVisible) = 1;
-                    const HWND hwnd = gxd::Field<HWND>(self, off::CGxDeviceD3d::fields::m_hwnd);
-                    if (!hwnd || !B().display || !B().display->Started()) return;
-                    const auto [w, h] = ClientSize(hwnd);
-                    if (w == B().display->Width() && h == B().display->Height()) return;
-                    SetWindowRect(self, w, h);
-                    std::string error;
-                    if (!B().display->Resize(w, h, error)) FailGame(error);
-                    wxl::Log::Info("gx switch: window {}x{}: swap chain and the engine's images resized", w, h);
-                    break;
-                }
-                default: break;
+                ++b.wmLogged;
+                static constexpr const char* kFlag[] = { "kept", "cleared", "set" };
+                wxl::Log::Info("gx switch: window message after {} frame(s): DeviceWM {} ({}), param1 0x{:08X}, param2 {}; the window's "
+                               "client area {}x{}{}: focus {}, visible {}{}",
+                               b.presentFrame, msg, wm::Name(msg), param1, param2, window.clientWidth, window.clientHeight,
+                               window.minimized ? ", minimised" : "", kFlag[static_cast<size_t>(d.focus)],
+                               kFlag[static_cast<size_t>(d.visible)], d.fit ? ", the images follow" : "");
             }
+            if (d.focus != wm::Flag::Keep) focus = d.focus == wm::Flag::Set ? 1 : 0;
+            if (d.visible != wm::Flag::Keep) visible = d.visible == wm::Flag::Set ? 1 : 0;
+            if (d.fit) FitWindow(self, line);
         }
 
         void __fastcall VkDeviceSetRenderTarget(void* self, void*, uint32_t buffer, void* tex, uint32_t plane)
@@ -393,6 +457,29 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
             wxl::Log::Info("gx switch: the client's device made without D3D9 ({} bytes, GX api {})", kDeviceSize, api);
             return device;
         }
+    }
+
+    void FitWindow(void* self, bool log)
+    {
+        Backend&   b    = B();
+        const HWND hwnd = gxd::Field<HWND>(self, off::CGxDeviceD3d::fields::m_hwnd);
+        const auto [w, h] = ClientArea(hwnd);
+
+        const wm::FitStep step = wm::Fit(w, h, ImagesNow());
+        b.sizePending          = step == wm::FitStep::Later;
+        if (step == wm::FitStep::Nothing || step == wm::FitStep::Later) return;
+
+        // A size message that comes while the images are made waits for the next present.
+        const WindowBusy busy;
+        std::string      error;
+        const bool       ended = step == wm::FitStep::EndFrameResize;
+        if (ended) EndSentFrame(self);
+        SetWindowRect(self, w, h);
+        if (!b.display->Resize(w, h, error)) FailGame(error);
+        if (ended) cap::ContinueFrame(self);
+        if (log || ended)
+            wxl::Log::Info("gx switch: window {}x{}: swap chain and the engine's images resized{}", w, h,
+                           ended ? " (the frame under way, already in the stream, ended first)" : "");
     }
 }
 
