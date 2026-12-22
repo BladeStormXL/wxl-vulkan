@@ -401,3 +401,126 @@ TEST_CASE("GxCapture direct mode: the frame block and the entries named by a str
     CHECK(seen.strings[1] == "wxl-modern-adt:2");
     CHECK((seen.sharedId >> 32) == 0x1234u);
 }
+
+// Under a base mip level of 1 (the client's baseMip setting, low texture resolution) the device holds a texture at
+// half its size: CGxDevice::ITexWHDStartEnd 0x006A5EF0 gives the first mip, the size shifted by it and the end of the
+// mips, and CGxDeviceD3d::ITexCreate 0x006A2C00 makes the D3D9 texture at that size. The record carries that size, the
+// one of the first level sent: the host makes its image from the record and copies each level at the level's own size,
+// so a record at the texture's full size leaves three quarters of every mip unwritten.
+namespace
+{
+    constexpr uint32_t kHalfW = 16, kHalfH = 8;  // CGxTex::m_width and m_height: the device holds 8x4, 4x2, 2x1, 1x1
+    std::vector<uint32_t> g_halfCalls;           // the mips the callback was asked for
+    uint8_t               g_halfTexels[8 * 4 * 4];
+    void __cdecl HalfCallback(uint32_t command, uint32_t w, uint32_t, uint32_t, uint32_t mip, void*, uint32_t* stride, const void** texels)
+    {
+        if (command != 1) return;
+        g_halfCalls.push_back(mip);
+        for (size_t i = 0; i < sizeof g_halfTexels; ++i) g_halfTexels[i] = static_cast<uint8_t>(mip * 40u + i);
+        *stride = w * 4u;
+        *texels = g_halfTexels;
+    }
+    void HalfMipRange(const void* texture, uint32_t* w, uint32_t* h, uint32_t* baseMip, uint32_t* mipEnd)
+    {
+        std::memcpy(w, static_cast<const uint8_t*>(texture) + 0x14, 4);
+        std::memcpy(h, static_cast<const uint8_t*>(texture) + 0x18, 4);
+        *baseMip = 1;
+        *mipEnd  = 5;
+        *w >>= 1;
+        *h >>= 1;
+    }
+}
+
+TEST_CASE("GxCapture direct mode: under a base mip level the record carries the size of the first level sent")
+{
+    namespace gxcap = wxl::vulkan::extension::gx::capture;
+    std::vector<uint8_t> dev(0x3EA4, 0);
+    auto write32 = [&](uint32_t off, uint32_t v) { std::memcpy(dev.data() + off, &v, 4); };
+    auto writeF  = [&](uint32_t off, float v) { std::memcpy(dev.data() + off, &v, 4); };
+    writeF(0x174 + 8, 128.0f);
+    writeF(0x174 + 12, 256.0f);
+    write32(0x1B4, 1);
+    std::vector<uint8_t> rs(cap::kRenderStates * 0x18, 0);
+    write32(0x28F0, cap::kRenderStates);
+    write32(0x28F4, reinterpret_cast<uint32_t>(rs.data()));
+
+    std::vector<uint8_t> tex(0x60, 0);
+    const uint32_t       format = 2, flags = 0x201, callback = reinterpret_cast<uint32_t>(&HalfCallback);
+    std::memcpy(tex.data() + 0x14, &kHalfW, 4);
+    std::memcpy(tex.data() + 0x18, &kHalfH, 4);
+    std::memcpy(tex.data() + 0x24, &format, 4);
+    std::memcpy(tex.data() + 0x28, &format, 4);
+    std::memcpy(tex.data() + 0x2C, &flags, 4);
+    std::memcpy(tex.data() + 0x34, &callback, 4);
+    const uint32_t texAddr = reinterpret_cast<uint32_t>(tex.data());
+    std::memcpy(rs.data() + cap::kFirstTextureState * 0x18, &texAddr, 4);
+
+    std::vector<uint8_t> live;
+    auto writeFn = [](void* u, const void* d, uint32_t n) -> bool {
+        auto* l = static_cast<std::vector<uint8_t>*>(u);
+        l->insert(l->end(), static_cast<const uint8_t*>(d), static_cast<const uint8_t*>(d) + n);
+        return true;
+    };
+    auto endFn = [](void*, uint32_t, uint32_t, uint32_t, uint64_t, uint64_t, uint64_t) {};
+    static const uint32_t kDepth[13] = { 0, 32, 32, 16, 16, 16, 4, 8, 8, 16, 32, 32, 32 };
+    static const uint32_t kBlock[13] = { 1, 1, 1, 1, 1, 1, 4, 4, 4, 1, 1, 1, 1 };
+    static const uint32_t kBytes[13] = { 0, 4, 4, 2, 2, 2, 8, 16, 16, 2, 4, 4, 4 };
+    gxcap::FormatTables tables{ kDepth, kBlock, kBytes, &HalfMipRange };
+    gxcap::SetFormatTables(&tables);
+    gxcap::SetDirectMode(true);
+    g_halfCalls.clear();
+    REQUIRE(gxcap::StartLiveMirror(writeFn, endFn, &live));
+    uint32_t batch[4] = { 3, 0, 3, 0 };
+    gxcap::SceneBegin(dev.data());
+    gxcap::Draw(dev.data(), batch, 0);
+    gxcap::Present(dev.data(), 0);
+    gxcap::StopLiveMirror();
+    gxcap::SetDirectMode(false);
+    gxcap::SetFormatTables(nullptr);
+
+    struct Book : cap::StreamSink
+    {
+        std::vector<cap::TextureRecord>             records;
+        std::vector<std::vector<cap::TextureLevel>> levels;
+        bool OnTexture(const cap::TextureRecord& r, const std::vector<cap::TextureLevelView>& l) override
+        {
+            records.push_back(r);
+            levels.emplace_back();
+            for (const auto& v : l) levels.back().push_back(v.header);
+            return true;
+        }
+    } book;
+    cap::StreamState st;
+    size_t           at  = 0;
+    bool             end = false;
+    while (at + sizeof(cap::ChunkHeader) <= live.size())
+    {
+        cap::ChunkHeader ch{};
+        std::memcpy(&ch, live.data() + at, sizeof ch);
+        at += sizeof ch;
+        REQUIRE(at + ch.size <= live.size());
+        std::string err;
+        REQUIRE(cap::ReadChunk(ch, live.data() + at, st, book, end, &err));
+        at += (ch.size + 3u) & ~3u;
+    }
+
+    // The callback is asked for the device's mips, 1 to 4 of the texture's, and they are sent as levels 0 to 3.
+    CHECK(g_halfCalls == std::vector<uint32_t>{ 1, 2, 3, 4 });
+    REQUIRE(book.records.size() == 1);
+    const cap::TextureRecord& record = book.records[0];
+    const auto&               levels = book.levels[0];
+    CHECK(record.id == texAddr);
+    REQUIRE(record.levels == 4);
+    REQUIRE(levels.size() == 4);
+    CHECK(record.width == kHalfW / 2);
+    CHECK(record.height == kHalfH / 2);
+    // Each level is the record's size shifted by its own index, the extent the host copies it into.
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        CAPTURE(i);
+        CHECK(levels[i].mip == i);
+        CHECK(levels[i].width == (std::max)(record.width >> i, 1u));
+        CHECK(levels[i].height == (std::max)(record.height >> i, 1u));
+        CHECK(levels[i].size == levels[i].width * levels[i].height * 4u);
+    }
+}
