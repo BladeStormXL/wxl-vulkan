@@ -10,6 +10,7 @@
 
 #include "gx/GxCapture.hpp"
 #include "gx/GxDeviceVk.hpp"
+#include "gx/device/WindowMessages.hpp"
 #include "gx/switch/SwitchDisplay.hpp"
 
 #include <wxl/wxl.hpp>
@@ -43,6 +44,7 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
     namespace gxd = wxl::game::gxdevice;
     namespace cap = wxl::vulkan::extension::gx::capture;
     namespace sw  = wxl::vulkan::extension::gx::sw;
+    namespace wm  = wxl::vulkan::extension::gx::vkdevice::wm;
 
     constexpr uint32_t kVtableSlots = 84;
     constexpr size_t   kDeviceSize  = off::CGxDeviceD3d::fields::kSize;  // 0x3EA4, as CGxDevice__NewD3d 0x00689EF0
@@ -150,6 +152,7 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
         uint32_t wmLogged         = 0;
         uint32_t windowBusy       = 0;      ///< DeviceSetFormat or a present under way: no size message touches the images
         bool     sizePending      = false;  ///< a size message came meanwhile (FitWindow)
+        wm::LogRun wmRun;                   ///< the lines of a run of size messages
         uint32_t watchLines       = 0;
         uint32_t worldEnterChecks = 0;
         uint64_t watchKey         = ~0ull;
@@ -167,10 +170,11 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
         WindowBusy& operator=(const WindowBusy&) = delete;
     };
 
-    /// The default window, the swap chain and the engine's images brought to the window's client area; nothing at the
-    /// same size, without a client area (minimised) or before the display starts. On the window's thread, outside
-    /// DeviceSetFormat and outside a present.
-    void FitWindow(void* self);
+    /// The default window, the swap chain and the engine's images brought to the window's client area, as wm::Fit
+    /// says: nothing at the same size, without a client area (minimised) or before the display starts; kept for the end
+    /// of the present (sizePending) while a WindowBusy lives; after the frame under way is ended when the engine has
+    /// begun it. `log`: with its line. On the window's thread.
+    void FitWindow(void* self, bool log);
 
     // --- Resources (device/GxDeviceResources.cpp) ---
     void     FlushShadowConstants();

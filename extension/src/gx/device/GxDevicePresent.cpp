@@ -220,7 +220,7 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
 
         // The frame is shown and the next one not begun: the images take the window's size now.
         busy.reset();
-        if (b.sizePending) FitWindow(self);
+        if (b.sizePending) FitWindow(self, true);
 
         gxd::Field<int32_t>(self, off::CGxDevice::fields::m_context) = 1;
         gxd::Field<int32_t>(self, off::CGxDevice::fields::m_intF5C)  = 0;

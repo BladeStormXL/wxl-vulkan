@@ -203,6 +203,10 @@ namespace wxl::vulkan::extension::gx::sw
         bool               Started() const { return m_started; }
         uint32_t           Width() const { return m_width; }
         uint32_t           Height() const { return m_height; }
+        /// Bytes of the frame under way already written into the stream: not 0, the engine has begun the frame.
+        uint32_t           FrameBytes() const { return m_frameBytes; }
+        /// Waits until the engine published `frame`: a frame ended that is not shown.
+        bool WaitFrame(uint32_t frame, std::string& error) { return m_started && !Closed(frame, error) && WaitPublished(frame, error); }
         bool               KeyedMutex() const { return m_keyedMutex; }
         bool               Tearing() const { return m_tearing; }  ///< presents of interval 0 go out unsynchronised
         const GpuAnswer&   Gpu() const { return m_gpu; }
