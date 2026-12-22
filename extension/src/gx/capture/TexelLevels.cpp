@@ -103,6 +103,35 @@ namespace wxl::vulkan::extension::gx::capture_internal
         }
     }
 
+    /// The texture's first mip on the device, its size there and the end of its mips, as CGxDevice::ITexWHDStartEnd
+    /// 0x006A5EF0 gives them: for a texture filtered across mips the first is the device's base mip level (the
+    /// client's baseMip setting, 1 for low texture resolution) and the size is the texture's shifted by it. The values
+    /// are left as given (one mip, the texture's own size) where neither the test's tables nor the client answer.
+    void MipRange(const void* device, const void* texture, uint32_t& width, uint32_t& height, uint32_t& baseMip, uint32_t& mipEnd)
+    {
+        using WhdFn = void(__fastcall*)(void* dev, void* edx, void* tex, uint32_t* w, uint32_t* h, uint32_t* baseMip, uint32_t* mipEnd);
+        if (g_customTables && g_customTables->mipRange)
+            g_customTables->mipRange(texture, &width, &height, &baseMip, &mipEnd);
+        else if (!g_customTables && device)
+            reinterpret_cast<WhdFn>(off::kITexWHDStartEnd)(const_cast<void*>(device), nullptr, const_cast<void*>(texture), &width,
+                                                           &height, &baseMip, &mipEnd);
+    }
+
+    /// The size of the texture on the device, which is the size of the first level sent and the one its record must
+    /// carry: CGxDeviceD3d::ITexCreate 0x006A2C00 makes the D3D9 texture at the size ITexWHDStartEnd gives, not at
+    /// CGxTex::m_width and m_height. The host makes its image at the record's size and copies each level at the
+    /// level's own: a record at the texture's full size under a base mip level of 1 gave an image four times the
+    /// levels, written in its corner only and sampled whole.
+    void DeviceSize(const void* device, const void* texture, uint32_t& width, uint32_t& height)
+    {
+        width  = At<uint32_t>(texture, off::kTexWidth);
+        height = At<uint32_t>(texture, off::kTexHeight);
+        uint32_t baseMip = 0, mipEnd = 1;
+        MipRange(device, texture, width, height, baseMip, mipEnd);
+        if (!width) width = 1;
+        if (!height) height = 1;
+    }
+
     /// A level's header and room for its @p size texels at the end of @p out (null when the block has no room).
     uint8_t* PutLevel(TexBlock& out, uint32_t face, uint32_t mip, uint32_t width, uint32_t height, uint32_t format, uint32_t size)
     {
@@ -159,17 +188,13 @@ namespace wxl::vulkan::extension::gx::capture_internal
         if (s_latchingTarget == texture) return;  // bound again by its own callback: its update is under way
         using TexUserFn = void(__cdecl*)(uint32_t cmd, uint32_t w, uint32_t h, uint32_t face, uint32_t mip, void* userArg,
                                            uint32_t* outPitch, const void** outTexels);
-        using WhdFn = void(__fastcall*)(void* dev, void* edx, void* tex, uint32_t* w, uint32_t* h, uint32_t* baseMip, uint32_t* mipEnd);
         auto*          userFunc = reinterpret_cast<TexUserFn>(fnAddr);
         void*          userArg  = At<void*>(texture, off::kTexUserArg);
         const uint32_t texW     = At<uint32_t>(texture, off::kTexWidth);
         const uint32_t texH     = At<uint32_t>(texture, off::kTexHeight);
         const uint32_t faces    = (At<uint32_t>(texture, off::kTexTarget) == off::kGxTexCubeMap) ? 6u : 1u;
-        uint32_t       w = texW, h = texH, baseMip = 0, mipEnd = 1;
-        if (g_customTables && g_customTables->mipRange)
-            g_customTables->mipRange(texture, &w, &h, &baseMip, &mipEnd);
-        else if (!g_customTables && device)
-            reinterpret_cast<WhdFn>(off::kITexWHDStartEnd)(device, nullptr, texture, &w, &h, &baseMip, &mipEnd);
+        uint32_t w = texW, h = texH, baseMip = 0, mipEnd = 1;
+        MipRange(device, texture, w, h, baseMip, mipEnd);
 
         const void* previous = s_latchingTarget;
         s_latchingTarget     = texture;
@@ -225,7 +250,6 @@ namespace wxl::vulkan::extension::gx::capture_internal
 
         using TexUserFn = void(__cdecl*)(uint32_t cmd, uint32_t w, uint32_t h, uint32_t face, uint32_t mip, void* userArg,
                                            uint32_t* outPitch, const void** outTexels);
-        using WhdFn = void(__fastcall*)(void* dev, void* edx, void* tex, uint32_t* w, uint32_t* h, uint32_t* baseMip, uint32_t* mipEnd);
 
         const uint64_t readStart   = QpcNow();
         uint64_t       callbackQpc = 0;
@@ -283,14 +307,7 @@ namespace wxl::vulkan::extension::gx::capture_internal
         }
 
         uint32_t w = texW, h = texH, baseMip = 0, mipEnd = 1;
-        if (g_customTables && g_customTables->mipRange)
-        {
-            g_customTables->mipRange(texture, &w, &h, &baseMip, &mipEnd);
-        }
-        else if (!g_customTables && device)
-        {
-            reinterpret_cast<WhdFn>(off::kITexWHDStartEnd)(device, nullptr, texture, &w, &h, &baseMip, &mipEnd);
-        }
+        MipRange(device, texture, w, h, baseMip, mipEnd);
         const uint32_t faces = (target == off::kGxTexCubeMap) ? 6u : 1u;
         if (!tiled)
         {

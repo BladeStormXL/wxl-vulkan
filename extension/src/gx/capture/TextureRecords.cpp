@@ -158,8 +158,7 @@ namespace wxl::vulkan::extension::gx::capture_internal
                 cap::TextureRecord record = {};
                 record.id         = Id(texture);
                 record.target     = target;
-                record.width      = At<uint32_t>(texture, off::kTexWidth);
-                record.height     = At<uint32_t>(texture, off::kTexHeight);
+                DeviceSize(device, texture, record.width, record.height);
                 record.depth      = At<uint32_t>(texture, off::kTexDepth);
                 record.format     = format;
                 record.dataFormat = At<uint32_t>(texture, off::kTexDataFormat);
@@ -173,8 +172,7 @@ namespace wxl::vulkan::extension::gx::capture_internal
         cap::TextureRecord record = {};
         record.id         = Id(texture);
         record.target     = target;
-        record.width      = At<uint32_t>(texture, off::kTexWidth);
-        record.height     = At<uint32_t>(texture, off::kTexHeight);
+        DeviceSize(device, texture, record.width, record.height);
         record.depth      = At<uint32_t>(texture, off::kTexDepth);
         record.format     = emitFormat;
         record.dataFormat = dataFormat;

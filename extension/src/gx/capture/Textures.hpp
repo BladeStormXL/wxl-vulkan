@@ -23,6 +23,8 @@ namespace wxl::vulkan::extension::gx::capture_internal
     /// CGxTexFlags::m_renderTarget, bit 7 of CGxTex::m_flags (+0x2C) (client Engine/Source/Gx/CGxTexFlags.h).
     inline bool IsRenderTarget(const void* texture) { return (At<uint32_t>(texture, off::kTexFlags) & 0x80u) != 0; }
 
+    void MipRange(const void* device, const void* texture, uint32_t& width, uint32_t& height, uint32_t& baseMip, uint32_t& mipEnd);
+    void DeviceSize(const void* device, const void* texture, uint32_t& width, uint32_t& height);
     uint8_t* PutLevel(TexBlock& out, uint32_t face, uint32_t mip, uint32_t width, uint32_t height, uint32_t format, uint32_t size);
     void BlockFromMirror(const std::vector<DirectTexLevel>& levels, TexBlock& out);
     void CaptureLevelsFromUserFunc(void* device, void* texture, TexBlock& out, bool updating = false);
