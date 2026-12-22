@@ -5,6 +5,7 @@
 #include "wxl/host/capture/Png.hpp"
 
 #include <chrono>
+#include <optional>
 
 namespace wxl::vulkan::extension::gx::vkdevice::internal
 {
@@ -91,6 +92,8 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
     {
         if (!gxd::HasContext(self)) return;
         Backend& b = B();
+        // A size message of the window that comes while the frame goes to the screen waits for its end.
+        std::optional<WindowBusy> busy(std::in_place);
         void* const* vtable = *reinterpret_cast<void* const* const*>(self);
         reinterpret_cast<void(__fastcall*)(void*, void*)>(vtable[4])(self, nullptr);
         HardwareCursor::Update(self);
@@ -214,6 +217,10 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
             b.presentUs.Add(times.presentUs);
             b.ageUs.Add(times.waitHostUs + times.acquireUs + times.copyUs);
         }
+
+        // The frame is shown and the next one not begun: the images take the window's size now.
+        busy.reset();
+        if (b.sizePending) FitWindow(self);
 
         gxd::Field<int32_t>(self, off::CGxDevice::fields::m_context) = 1;
         gxd::Field<int32_t>(self, off::CGxDevice::fields::m_intF5C)  = 0;

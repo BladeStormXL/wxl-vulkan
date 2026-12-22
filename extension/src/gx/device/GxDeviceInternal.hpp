@@ -148,6 +148,8 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
         bool     displayCheck     = true;
         uint32_t setFormatCalls   = 0;
         uint32_t wmLogged         = 0;
+        uint32_t windowBusy       = 0;      ///< DeviceSetFormat or a present under way: no size message touches the images
+        bool     sizePending      = false;  ///< a size message came meanwhile (FitWindow)
         uint32_t watchLines       = 0;
         uint32_t worldEnterChecks = 0;
         uint64_t watchKey         = ~0ull;
@@ -155,6 +157,20 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
 
     Backend& B();
     [[noreturn]] void FailGame(const std::string& reason);
+
+    /// While one lives, a size message of the window (DeviceWM) leaves the images alone and is kept for later.
+    struct WindowBusy
+    {
+        WindowBusy() { ++B().windowBusy; }
+        ~WindowBusy() { --B().windowBusy; }
+        WindowBusy(const WindowBusy&)            = delete;
+        WindowBusy& operator=(const WindowBusy&) = delete;
+    };
+
+    /// The default window, the swap chain and the engine's images brought to the window's client area; nothing at the
+    /// same size, without a client area (minimised) or before the display starts. On the window's thread, outside
+    /// DeviceSetFormat and outside a present.
+    void FitWindow(void* self);
 
     // --- Resources (device/GxDeviceResources.cpp) ---
     void     FlushShadowConstants();

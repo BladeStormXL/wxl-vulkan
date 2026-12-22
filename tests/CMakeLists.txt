@@ -22,6 +22,10 @@ wxl_vulkan_add_test(wxl-vulkan-gx-capture-x86 SOURCES extension/GxCaptureTest.cp
 wxl_vulkan_add_test(wxl-vulkan-device-slots-x86 SOURCES extension/VTableTest.cpp LINK wxl-vulkan-dep-doctest STANDARD 20)
 target_include_directories(wxl-vulkan-device-slots-x86 PRIVATE "${PROJECT_SOURCE_DIR}/extension/src")
 
+# The window messages of the client's device as the extension reads them (extension/src/gx/device/WindowMessages.hpp, read without the SDK).
+wxl_vulkan_add_test(wxl-vulkan-device-window-messages-x86 SOURCES extension/WindowMessageTest.cpp LINK wxl-vulkan-dep-doctest STANDARD 20)
+target_include_directories(wxl-vulkan-device-window-messages-x86 PRIVATE "${PROJECT_SOURCE_DIR}/extension/src")
+
 # A present's way to the screen accounted on made-up frame statistics (the switch's display).
 wxl_vulkan_add_test(wxl-vulkan-switch-latency-x86 SOURCES extension/SwitchLatencyTest.cpp LINK wxl-vulkan-switch wxl-vulkan-dep-doctest STANDARD 20)
 
