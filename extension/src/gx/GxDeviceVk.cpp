@@ -330,7 +330,7 @@ namespace wxl::vulkan::extension::gx::vkdevice::internal
             }
             if (d.focus != wm::Flag::Keep) focus = d.focus == wm::Flag::Set ? 1 : 0;
             if (d.visible != wm::Flag::Keep) visible = d.visible == wm::Flag::Set ? 1 : 0;
-            if (d.fit) FitWindow(self, log);
+            if (d.fit) FitWindow(self, line);
         }
 
         void __fastcall VkDeviceSetRenderTarget(void* self, void*, uint32_t buffer, void* tex, uint32_t plane)
